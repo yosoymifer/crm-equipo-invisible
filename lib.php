@@ -1043,13 +1043,13 @@ function cabecera(string $titulo, string $activo = '', bool $menu = true): void
     ];
     echo '<!doctype html><html lang="es"><head><meta charset="utf-8">'
         . '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        . '<title>' . h($titulo) . ' · CRM Equipo Invisible</title>'
+        . '<title>' . h($titulo) . ' · Super CRM Mifer</title>'
         . '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%92%AC%3C/text%3E%3C/svg%3E">'
         . '<link rel="stylesheet" href="assets/estilo.css?v=1">'
         . '</head><body' . ($menu ? '' : ' class="pantalla-simple"') . '>';
     if ($menu) {
         echo '<header class="barra"><div class="barra-in">'
-            . '<a class="marca" href="index.php"><span class="marca-logo">✦</span><span>CRM <b>Equipo Invisible</b></span></a>'
+            . '<a class="marca" href="index.php"><span class="marca-logo">💪</span><span>Super CRM <b>Mifer</b></span></a>'
             . '<nav class="menu">';
         foreach ($items as $k => [$url, $txt]) {
             echo '<a href="' . $url . '"' . ($k === $activo ? ' class="activo"' : '') . '>' . h($txt)

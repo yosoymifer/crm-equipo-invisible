@@ -26,7 +26,7 @@ if (!hay_usuarios()) {
     cabecera('Crea tu cuenta', '', false);
     ?>
     <div class="caja-acceso">
-        <div class="marca marca-grande"><span class="marca-logo">✦</span><span>CRM <b>Equipo Invisible</b></span></div>
+        <div class="marca marca-grande"><span class="marca-logo">💪</span><span>Super CRM <b>Mifer</b></span></div>
         <h1>Crea tu cuenta</h1>
         <p class="suave">Es la primera vez que abres tu CRM. Crea el usuario con el que vas a entrar. Todo se guarda solo en esta computadora.</p>
         <?php if ($error): ?><div class="aviso aviso-error"><?= h($error) ?></div><?php endif; ?>

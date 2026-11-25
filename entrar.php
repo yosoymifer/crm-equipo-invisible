@@ -22,7 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 cabecera('Entrar', '', false);
 ?>
 <div class="caja-acceso">
-    <div class="marca marca-grande"><span class="marca-logo">✦</span><span>CRM <b>Equipo Invisible</b></span></div>
+    <div class="marca marca-grande"><span class="marca-logo">💪</span><span>Super CRM <b>Mifer</b></span></div>
     <h1>Entra a tu CRM</h1>
     <?php if ($error): ?><div class="aviso aviso-error"><?= h($error) ?></div><?php endif; ?>
     <form method="post" class="formulario">
