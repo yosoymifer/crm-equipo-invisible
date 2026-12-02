@@ -80,6 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('ok', 'Datos guardados.');
         }
     } elseif ($accion === 'eliminar') {
+        q('DELETE FROM citas WHERE contacto_id = ?', [$id]);
         q('DELETE FROM mensajes WHERE contacto_id = ?', [$id]);
         q('DELETE FROM contactos WHERE id = ?', [$id]);
         flash('ok', 'Contacto y conversación eliminados.');
@@ -94,6 +95,9 @@ unset($_SESSION['borrador'][$id]);
 $canal = canal_contacto($c);
 $nombre = trim((string)$c['nombre']) ?: ($c['telefono'] ?: 'Sin nombre');
 $wa = $c['telefono'] ? 'https://wa.me/' . wa_numero((string)$c['telefono']) : '';
+$citas_c = q('SELECT * FROM citas WHERE contacto_id = ? ORDER BY inicio DESC LIMIT 6', [$id])->fetchAll();
+$agenda = agenda_config();
+$huecos = agenda_huecos();
 
 cabecera($nombre, 'conversaciones');
 ?>
@@ -150,6 +154,34 @@ cabecera($nombre, 'conversaciones');
             <label>Notas<textarea name="notas" rows="4"><?= h($c['notas']) ?></textarea></label>
             <button class="btn" type="submit">Guardar datos</button>
         </form>
+        <div class="citas-contacto">
+            <h3>📅 Citas</h3>
+            <?php if (!$citas_c): ?><p class="suave chico">Este contacto no tiene citas.</p><?php endif; ?>
+            <?php foreach ($citas_c as $ci): ?>
+                <a class="cita-mini cita-<?= clase_estado($ci['estado']) ?>" href="citas.php?semana=<?= h(substr($ci['inicio'], 0, 10)) ?>&id=<?= (int)$ci['id'] ?>">
+                    <b><?= h(cuando_cita($ci['inicio'])) ?></b><?= $ci['origen'] === 'IA' ? ' 🤖' : '' ?>
+                    <span class="suave chico"><?= h($ci['motivo']) ?></span> <?= etiqueta_estado($ci['estado']) ?>
+                </a>
+            <?php endforeach; ?>
+            <details class="agendar-aqui">
+                <summary class="btn btn-sec btn-chico">+ Agendar cita</summary>
+                <form method="post" action="citas.php" class="formulario form-cita">
+                    <?= csrf_campo() ?><input type="hidden" name="accion" value="crear">
+                    <input type="hidden" name="contacto_id" value="<?= (int)$id ?>"><input type="hidden" name="volver_a" value="<?= h($url) ?>">
+                    <label>Horario
+                        <select name="hueco" data-hueco>
+                            <?= opciones_huecos($huecos) ?>
+                            <option value="otro"<?= $huecos ? '' : ' selected' ?>>Otra fecha u hora…</option>
+                        </select>
+                    </label>
+                    <label class="solo-otro" hidden>Fecha<input type="date" name="fecha" value="<?= date('Y-m-d') ?>"></label>
+                    <label class="solo-otro" hidden>Hora<input type="time" name="hora" step="300" value="<?= h($agenda['desde']) ?>"></label>
+                    <label>Motivo<input name="motivo" maxlength="150" placeholder="Ej: Consulta inicial"></label>
+                    <input type="hidden" name="duracion" value="<?= (int)$agenda['duracion'] ?>">
+                    <button class="btn" type="submit">Agendar</button>
+                </form>
+            </details>
+        </div>
         <div class="datos-extra">
             <?php if ($wa): ?><a class="btn btn-wa" href="<?= h($wa) ?>" target="_blank" rel="noopener">Abrir en WhatsApp</a><?php endif; ?>
             <p class="suave chico">Origen: <?= h($c['origen']) ?> · Creado: <?= h(fecha_corta($c['creado'])) ?></p>
@@ -167,6 +199,11 @@ cabecera($nombre, 'conversaciones');
     var alerta = document.getElementById('alerta'), atendido = document.getElementById('form-atendido');
     var texto = document.getElementById('texto');
     caja.scrollTop = caja.scrollHeight;
+    document.querySelectorAll('form.form-cita').forEach(function (f) {
+        var hueco = f.querySelector('[data-hueco]');
+        function sync() { f.querySelectorAll('.solo-otro').forEach(function (e) { e.hidden = hueco.value !== 'otro'; }); }
+        hueco.addEventListener('change', sync); sync();
+    });
     texto.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); texto.form.submit(); }
     });

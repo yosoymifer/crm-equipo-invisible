@@ -9,6 +9,11 @@ const ETAPAS  = ['Nuevo', 'Conversando', 'Interesado', 'Cliente', 'Perdido'];
 const ORIGENES = ['WhatsApp', 'Web', 'Formulario', 'Manual'];
 const MODELOS_GEMINI = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 const RESPUESTA_FALLA = '¡Gracias por escribir! En un momento te atiende una persona.';
+const ESTADOS_CITA = ['Pendiente', 'Confirmada', 'Completada', 'Cancelada', 'No asistió'];
+const ESTADOS_CITA_ACTIVOS = ['Pendiente', 'Confirmada']; // ocupan el horario
+const DIAS_ES = [1 => 'lunes', 2 => 'martes', 3 => 'miércoles', 4 => 'jueves', 5 => 'viernes', 6 => 'sábado', 7 => 'domingo'];
+const MESES_ES = [1 => 'enero', 2 => 'febrero', 3 => 'marzo', 4 => 'abril', 5 => 'mayo', 6 => 'junio', 7 => 'julio',
+    8 => 'agosto', 9 => 'septiembre', 10 => 'octubre', 11 => 'noviembre', 12 => 'diciembre'];
 
 const PLANTILLA_SABE = <<<TXT
 NEGOCIO
@@ -43,7 +48,7 @@ Cercanos y respetuosos, tuteamos al cliente, usamos pocos emojis.
 
 QUÉ NO DEBE HACER
 - No dar descuentos ni inventar promociones.
-- No confirmar disponibilidad ni citas: eso lo confirma una persona.
+- No prometer productos, stock ni servicios que no estén aquí.
 - No hablar de temas que no tengan que ver con el negocio.
 TXT;
 
@@ -148,7 +153,7 @@ function json_salida($datos, int $codigo = 200): void
 // ---------------------------------------------------------------- base de datos
 // Por defecto: SQLite (archivo datos/crm.sqlite). Si existe datos/conexion.php con tipo "mysql", se usa MySQL.
 
-const TABLAS = ['usuarios', 'contactos', 'mensajes', 'ajustes'];
+const TABLAS = ['usuarios', 'contactos', 'mensajes', 'citas', 'ajustes'];
 
 function archivo_conexion(): string
 {
@@ -254,6 +259,21 @@ function crear_tablas(PDO $pdo, string $motor): void
             INDEX idx_mensajes_contacto (contacto_id, id),
             CONSTRAINT fk_mensajes_contacto FOREIGN KEY (contacto_id) REFERENCES contactos(id) ON DELETE CASCADE
         )$fin");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS citas (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            contacto_id INT NOT NULL,
+            motivo VARCHAR(190) NOT NULL,
+            inicio VARCHAR(19) NOT NULL,
+            duracion INT NOT NULL DEFAULT 60,
+            estado VARCHAR(20) NOT NULL DEFAULT 'Confirmada',
+            notas TEXT NULL,
+            origen VARCHAR(10) NOT NULL DEFAULT 'Manual',
+            creado VARCHAR(19) NOT NULL,
+            actualizado VARCHAR(19) NOT NULL,
+            INDEX idx_citas_inicio (inicio),
+            INDEX idx_citas_contacto (contacto_id, inicio),
+            CONSTRAINT fk_citas_contacto FOREIGN KEY (contacto_id) REFERENCES contactos(id) ON DELETE CASCADE
+        )$fin");
         $pdo->exec("CREATE TABLE IF NOT EXISTS ajustes (
             clave VARCHAR(100) NOT NULL PRIMARY KEY,
             valor MEDIUMTEXT NULL
@@ -295,6 +315,20 @@ function crear_tablas(PDO $pdo, string $motor): void
         );
         CREATE INDEX IF NOT EXISTS idx_mensajes_contacto ON mensajes(contacto_id, id);
         CREATE INDEX IF NOT EXISTS idx_contactos_ultimo ON contactos(ultimo_mensaje);
+        CREATE TABLE IF NOT EXISTS citas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            contacto_id INTEGER NOT NULL REFERENCES contactos(id) ON DELETE CASCADE,
+            motivo TEXT NOT NULL,
+            inicio TEXT NOT NULL,
+            duracion INTEGER NOT NULL DEFAULT 60,
+            estado TEXT NOT NULL DEFAULT 'Confirmada',
+            notas TEXT,
+            origen TEXT NOT NULL DEFAULT 'Manual',
+            creado TEXT NOT NULL,
+            actualizado TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_citas_inicio ON citas(inicio);
+        CREATE INDEX IF NOT EXISTS idx_citas_contacto ON citas(contacto_id, inicio);
         CREATE TABLE IF NOT EXISTS ajustes (
             clave TEXT PRIMARY KEY,
             valor TEXT
@@ -631,11 +665,19 @@ function gemini_generar(string $instrucciones, array $contents, bool $estructura
         $ultimo = '';
         foreach ($contents as $c) if ($c['role'] === 'user') $ultimo = $c['parts'][0]['text'];
         $humano = (bool)preg_match('/persona|humano|asesor/i', $ultimo);
+        $cita = '';
+        if (!$humano && agenda_config()['ia'] && preg_match('/cita|agend|reserv/i', $ultimo)) {
+            foreach (agenda_huecos() as $f => $hs) { $cita = $f . ' ' . $hs[0]; break; }
+        }
         $resp = $estructurado
             ? json_encode([
-                'respuesta' => '¡Hola! Soy ' . nombre_agente() . ' (respuesta simulada). Me escribiste: «' . mb_substr($ultimo, 0, 80) . '»',
+                'respuesta' => $cita !== ''
+                    ? '¡Listo! Te agendé para el ' . fecha_larga(strtotime($cita)) . ' a las ' . hora_bonita(strtotime($cita)) . ' (respuesta simulada).'
+                    : '¡Hola! Soy ' . nombre_agente() . ' (respuesta simulada). Me escribiste: «' . mb_substr($ultimo, 0, 80) . '»',
                 'pasar_a_humano' => $humano,
                 'interes' => $humano ? '' : 'Prueba del agente',
+                'agendar_cita' => $cita,
+                'motivo_cita' => $cita !== '' ? 'Prueba del agente' : '',
             ], JSON_UNESCAPED_UNICODE)
             : 'OK';
         return ['ok' => true, 'texto' => $resp, 'error' => ''];
@@ -656,8 +698,12 @@ function gemini_generar(string $instrucciones, array $contents, bool $estructura
                     'respuesta' => ['type' => 'STRING'],
                     'nombre' => ['type' => 'STRING'],
                     'correo' => ['type' => 'STRING'],
+                    'telefono' => ['type' => 'STRING'],
                     'interes' => ['type' => 'STRING'],
                     'pasar_a_humano' => ['type' => 'BOOLEAN'],
+                    'agendar_cita' => ['type' => 'STRING'],
+                    'motivo_cita' => ['type' => 'STRING'],
+                    'cancelar_cita' => ['type' => 'BOOLEAN'],
                 ],
                 'required' => ['respuesta', 'pasar_a_humano'],
             ],
@@ -699,9 +745,13 @@ function ia_responder(int $contacto_id): string
     $agente = nombre_agente();
     $sabe = trim(ajuste('agente_sabe', PLANTILLA_SABE));
 
+    $agenda = agenda_config();
+    $agenda_ia = $agenda['ia'];
+
     $datos = [];
     $datos[] = 'Nombre: ' . (nombre_desconocido($c['nombre']) ? '(aún no lo sabes)' : $c['nombre']);
     if (!empty($c['correo'])) $datos[] = 'Correo: ' . $c['correo'];
+    if (!empty($c['telefono'])) $datos[] = 'Teléfono: ' . $c['telefono'];
 
     $instr = "Eres {$agente}, atiendes a los clientes de este negocio por " . ($canal === 'whatsapp' ? 'WhatsApp' : 'la web') . ".\n"
         . "Reglas:\n"
@@ -709,11 +759,38 @@ function ia_responder(int $contacto_id): string
         . "- Usa SOLO la información del negocio que aparece abajo. No inventes precios, datos, disponibilidad ni promesas.\n"
         . "- Si no sabes algo, dilo con honestidad y ofrece pasar con una persona del equipo.\n"
         . "- Si todavía no sabes el nombre del cliente, pídeselo de forma natural (sin presionar).\n"
-        . "- Si el cliente te da su nombre o correo, ponlos en los campos 'nombre' y 'correo'. En 'interes' resume en pocas palabras qué le interesa.\n"
-        . "- 'pasar_a_humano' = true si pide hablar con una persona, quiere comprar, pagar o agendar, o está molesto. En ese caso dile en la respuesta que en breve lo atiende una persona del equipo.\n"
+        . "- Si el cliente te da su nombre, correo o teléfono, ponlos en los campos 'nombre', 'correo' y 'telefono'. En 'interes' resume en pocas palabras qué le interesa.\n"
+        . ($agenda_ia
+            ? "- 'pasar_a_humano' = true si pide hablar con una persona, quiere comprar o pagar, o está molesto. Agendar, cambiar o cancelar una cita NO es motivo para pasar a humano: eso lo haces tú. Si pasas a humano, dile en la respuesta que en breve lo atiende una persona del equipo.\n"
+            : "- 'pasar_a_humano' = true si pide hablar con una persona, quiere comprar, pagar o agendar, o está molesto. En ese caso dile en la respuesta que en breve lo atiende una persona del equipo.\n")
         . "- Nunca menciones que eres un modelo de Google ni hables de cómo funcionas por dentro.\n\n"
-        . "Datos que ya tienes del cliente:\n" . implode("\n", $datos) . "\n\n"
-        . "=== LO QUE SABES DEL NEGOCIO ===\n" . $sabe;
+        . "Datos que ya tienes del cliente:\n" . implode("\n", $datos) . "\n\n";
+
+    $huecos = [];
+    $mis_citas = [];
+    if ($agenda_ia) {
+        $huecos = agenda_huecos();
+        $mis_citas = citas_futuras_de($contacto_id);
+        $lista_mis = $mis_citas
+            ? implode("\n", array_map(fn($x) => '- ' . fecha_larga(strtotime($x['inicio'])) . ' a las ' . hora_bonita(strtotime($x['inicio'])) . ' · ' . $x['motivo'] . ' (' . $x['estado'] . ')', $mis_citas))
+            : '(ninguna)';
+        $instr .= "=== AGENDA DE CITAS (esto manda sobre cualquier otra indicación sobre citas) ===\n"
+            . 'Ahora es ' . fecha_larga(time()) . ' de ' . date('Y') . ', ' . hora_bonita(time()) . ".\n"
+            . "Tú agendas las citas directamente. Cada cita dura {$agenda['duracion']} minutos.\n"
+            . "Horarios libres (fecha AAAA-MM-DD: horas en formato 24 h):\n" . huecos_para_agente($huecos) . "\n"
+            . "Citas que este cliente ya tiene:\n" . $lista_mis . "\n"
+            . "Cómo agendar:\n"
+            . "- Si el cliente quiere una cita, ofrécele 2 o 3 horarios de la lista en lenguaje natural (ej: «el martes 2 a las 10:00 am») y pregúntale cuál prefiere.\n"
+            . "- Antes de agendar necesitas su nombre" . ($canal === 'web' && empty($c['telefono']) ? " y un teléfono de contacto" : '') . ".\n"
+            . "- Solo cuando el cliente elija un horario concreto que esté en la lista, pon en 'agendar_cita' la fecha y hora EXACTAS en formato «AAAA-MM-DD HH:MM» y en 'motivo_cita' el motivo en pocas palabras. "
+            . ($agenda['ia_estado'] === 'Confirmada'
+                ? "En la respuesta confírmale el día y la hora.\n"
+                : "En la respuesta dile que su cita quedó apartada para ese día y hora, y que el equipo se la confirmará.\n")
+            . "- Nunca agendes un horario que no esté en la lista. Si pide uno que no está, dile que está ocupado o fuera de horario y ofrécele los más cercanos.\n"
+            . "- Si quiere cancelar su cita, pon 'cancelar_cita' = true. Si quiere cambiarla, pon 'cancelar_cita' = true y en 'agendar_cita' el nuevo horario.\n"
+            . "- Si no se está hablando de agendar, deja 'agendar_cita' vacío y 'cancelar_cita' = false.\n\n";
+    }
+    $instr .= "=== LO QUE SABES DEL NEGOCIO ===\n" . $sabe;
 
     $hist = q('SELECT de, texto FROM (SELECT id, de, texto FROM mensajes WHERE contacto_id = ? ORDER BY id DESC LIMIT 20) AS ultimos ORDER BY id ASC', [$contacto_id])->fetchAll();
     $contents = [];
@@ -753,8 +830,44 @@ function ia_responder(int $contacto_id): string
     if ($correo !== '' && empty($c['correo']) && strlen($correo) <= 190 && filter_var($correo, FILTER_VALIDATE_EMAIL)) $cambios['correo'] = $correo;
     $interes = trim((string)($d['interes'] ?? ''));
     if ($interes !== '' && trim((string)$c['notas']) === '') $cambios['notas'] = 'Le interesa: ' . mb_substr($interes, 0, 300);
+    $tel = normalizar_telefono((string)($d['telefono'] ?? ''));
+    if ($tel && strlen($tel) >= 8 && empty($c['telefono'])
+        && !q('SELECT id FROM contactos WHERE telefono = ? AND id <> ?', [$tel, $contacto_id])->fetchColumn()) {
+        $cambios['telefono'] = $tel;
+    }
     $etapa = $c['etapa'];
     if ($etapa === 'Nuevo') $etapa = 'Conversando';
+
+    // Citas: el agente propone, aquí se valida contra los horarios libres reales.
+    if ($agenda_ia) {
+        $cancelar = !empty($d['cancelar_cita']);
+        $pide = trim(str_replace('T', ' ', (string)($d['agendar_cita'] ?? '')));
+        $mis_ids = array_map(fn($x) => (int)$x['id'], $mis_citas);
+        if ($pide !== '') {
+            $libres = agenda_huecos($cancelar ? $mis_ids : []);
+            $ok = preg_match('/^(\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2})/', $pide, $mm);
+            $fecha = $ok ? $mm[1] : '';
+            $hhmm = $ok ? sprintf('%02d:%s', (int)$mm[2], $mm[3]) : '';
+            if ($ok && in_array($hhmm, $libres[$fecha] ?? [], true)) {
+                if ($cancelar) foreach ($mis_ids as $cid_cancelar) cambiar_estado_cita($cid_cancelar, 'Cancelada');
+                $nueva = crear_cita($contacto_id, "$fecha $hhmm:00", $agenda['duracion'], (string)($d['motivo_cita'] ?? ''), $agenda['ia_estado'], 'IA');
+                registrar('Agenda: ' . $agente . ' agendó la cita #' . $nueva . ' (contacto #' . $contacto_id . ') para ' . "$fecha $hhmm" . ($cancelar ? ', reemplazando la anterior.' : '.'));
+                if (in_array($etapa, ['Nuevo', 'Conversando'], true)) $etapa = 'Interesado';
+            } else {
+                // El horario no está libre: no agendamos y corregimos la respuesta.
+                $opciones = proximos_huecos_texto(agenda_huecos($cancelar ? $mis_ids : []), 3);
+                registrar('Agenda: el agente intentó agendar un horario no disponible («' . $pide . '», contacto #' . $contacto_id . ').');
+                $respuesta = $opciones
+                    ? "Uy, ese horario ya no está disponible 😕 Te puedo ofrecer:\n• " . implode("\n• ", $opciones) . "\n¿Cuál te queda mejor?"
+                    : 'Uy, no tengo horarios libres en los próximos días 😕 Le pido a una persona del equipo que te ayude a buscar uno.';
+                if (!$opciones) $humano = true;
+            }
+        } elseif ($cancelar && $mis_ids) {
+            foreach ($mis_ids as $cid_cancelar) cambiar_estado_cita($cid_cancelar, 'Cancelada');
+            registrar('Agenda: el cliente #' . $contacto_id . ' canceló su cita por chat.');
+        }
+    }
+
     if ($humano) {
         $cambios['ia_activa'] = 0;
         $cambios['necesita_humano'] = 1;
@@ -927,6 +1040,214 @@ function chat_web_procesar(string $sesion, string $texto, bool $prueba = false):
     return ['codigo' => 200, 'datos' => ['mensajes' => $mensajes, 'ultimo_id' => $ultimo, 'humano' => $humano]];
 }
 
+// ---------------------------------------------------------------- citas y agenda
+
+// Horario de atención y reglas de la agenda (se cambian en Citas → Horario).
+function agenda_config(): array
+{
+    $hora = function (string $k, string $def): string {
+        $v = ajuste($k, $def);
+        return preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v) ? $v : $def;
+    };
+    $dias = array_values(array_unique(array_filter(array_map('intval', explode(',', ajuste('agenda_dias', '1,2,3,4,5'))),
+        fn($d) => $d >= 1 && $d <= 7)));
+    $desde = $hora('agenda_desde', '09:00');
+    $hasta = $hora('agenda_hasta', '17:00');
+    if (minutos($hasta) <= minutos($desde)) $hasta = '17:00';
+    $d_desde = $hora('agenda_descanso_desde', '');
+    $d_hasta = $hora('agenda_descanso_hasta', '');
+    if ($d_desde === '' || $d_hasta === '' || minutos($d_hasta) <= minutos($d_desde)) $d_desde = $d_hasta = '';
+    $estado_ia = ajuste('agenda_ia_estado', 'Confirmada');
+    return [
+        'dias' => $dias,
+        'desde' => $desde,
+        'hasta' => $hasta,
+        'descanso_desde' => $d_desde,
+        'descanso_hasta' => $d_hasta,
+        'duracion' => max(10, min(480, (int)ajuste('agenda_duracion', '60'))),
+        'adelante' => max(1, min(60, (int)ajuste('agenda_adelante', '14'))),
+        'anticipacion' => max(0, min(72, (int)ajuste('agenda_anticipacion', '2'))),
+        'ia' => ajuste('agenda_ia', '0') === '1',
+        'ia_estado' => in_array($estado_ia, ['Pendiente', 'Confirmada'], true) ? $estado_ia : 'Confirmada',
+    ];
+}
+
+function minutos(string $hhmm): int
+{
+    [$h, $m] = array_map('intval', explode(':', $hhmm . ':0'));
+    return $h * 60 + $m;
+}
+
+function fecha_larga(int $ts): string
+{
+    return DIAS_ES[(int)date('N', $ts)] . ' ' . date('j', $ts) . ' de ' . MESES_ES[(int)date('n', $ts)];
+}
+
+function hora_bonita(int $ts): string
+{
+    return date('g:i a', $ts);
+}
+
+// "Hoy, 3:00 pm" / "Mañana, 10:00 am" / "Jueves 4 de diciembre, 9:00 am"
+function cuando_cita(string $inicio): string
+{
+    $ts = strtotime($inicio);
+    if (!$ts) return $inicio;
+    $d = date('Y-m-d', $ts);
+    if ($d === date('Y-m-d')) $dia = 'Hoy';
+    elseif ($d === date('Y-m-d', strtotime('+1 day'))) $dia = 'Mañana';
+    else $dia = ucfirst(fecha_larga($ts)) . (date('Y', $ts) !== date('Y') ? ' de ' . date('Y', $ts) : '');
+    return $dia . ', ' . hora_bonita($ts);
+}
+
+function clase_estado(string $estado): string
+{
+    return ['Pendiente' => 'pendiente', 'Confirmada' => 'confirmada', 'Completada' => 'completada',
+        'Cancelada' => 'cancelada', 'No asistió' => 'noasistio'][$estado] ?? 'pendiente';
+}
+
+function etiqueta_estado(string $estado): string
+{
+    return '<span class="etiqueta estado-' . clase_estado($estado) . '">' . h($estado) . '</span>';
+}
+
+function cita(int $id): ?array
+{
+    $c = q('SELECT ci.*, co.nombre, co.telefono FROM citas ci JOIN contactos co ON co.id = ci.contacto_id WHERE ci.id = ?', [$id])->fetch();
+    return $c ?: null;
+}
+
+// Citas que ocupan horario (Pendiente / Confirmada) entre dos fechas, para revisar choques.
+function citas_ocupadas(string $desde, string $hasta, array $excluir = []): array
+{
+    $desde_amplio = date('Y-m-d H:i:s', strtotime($desde) - 86400); // una cita larga de ayer puede seguir hoy
+    $f = q("SELECT id, contacto_id, inicio, duracion FROM citas WHERE estado IN ('Pendiente', 'Confirmada') AND inicio >= ? AND inicio < ? ORDER BY inicio",
+        [$desde_amplio, $hasta])->fetchAll();
+    return array_values(array_filter($f, fn($c) => !in_array((int)$c['id'], $excluir, true)));
+}
+
+// ¿Este bloque [inicio, inicio+duracion) se cruza con alguna cita ocupada? Devuelve la cita que choca o null.
+function choque_cita(int $ini, int $duracion, array $ocupadas): ?array
+{
+    $fin = $ini + $duracion * 60;
+    foreach ($ocupadas as $o) {
+        $oi = strtotime($o['inicio']);
+        $of = $oi + (int)$o['duracion'] * 60;
+        if ($ini < $of && $oi < $fin) return $o;
+    }
+    return null;
+}
+
+// Horarios libres según el horario de atención y las citas ya tomadas.
+// Devuelve ['AAAA-MM-DD' => ['09:00', '10:00', ...], ...]
+function agenda_huecos(array $excluir = [], ?int $dias = null): array
+{
+    $cfg = agenda_config();
+    $dias = $dias ?? $cfg['adelante'];
+    $dur = $cfg['duracion'];
+    $minimo = time() + $cfg['anticipacion'] * 3600;
+    $hoy = strtotime('today');
+    $ocupadas = citas_ocupadas(date('Y-m-d 00:00:00', $hoy), date('Y-m-d 00:00:00', strtotime("+$dias day", $hoy)), $excluir);
+    $res = [];
+    for ($i = 0; $i < $dias; $i++) {
+        $dia_ts = strtotime("+$i day", $hoy);
+        if (!in_array((int)date('N', $dia_ts), $cfg['dias'], true)) continue;
+        $fecha = date('Y-m-d', $dia_ts);
+        for ($m = minutos($cfg['desde']); $m + $dur <= minutos($cfg['hasta']); $m += $dur) {
+            if ($cfg['descanso_desde'] !== '' && $m < minutos($cfg['descanso_hasta']) && minutos($cfg['descanso_desde']) < $m + $dur) continue;
+            $hhmm = sprintf('%02d:%02d', intdiv($m, 60), $m % 60);
+            $ts = strtotime("$fecha $hhmm");
+            if ($ts < $minimo || choque_cita($ts, $dur, $ocupadas)) continue;
+            $res[$fecha][] = $hhmm;
+        }
+    }
+    return $res;
+}
+
+// Crea una cita y, si es la más cercana, la pone como próxima acción del contacto.
+function crear_cita(int $contacto_id, string $inicio, int $duracion, string $motivo, string $estado = 'Confirmada', string $origen = 'Manual', ?string $notas = null): int
+{
+    $t = ahora();
+    $motivo = mb_substr(trim($motivo) ?: 'Cita', 0, 150);
+    q('INSERT INTO citas (contacto_id, motivo, inicio, duracion, estado, notas, origen, creado, actualizado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [$contacto_id, $motivo, $inicio, $duracion, in_array($estado, ESTADOS_CITA, true) ? $estado : 'Confirmada', $notas ?: null, $origen, $t, $t]);
+    $id = (int)db()->lastInsertId();
+    $c = contacto($contacto_id);
+    $ts = strtotime($inicio);
+    $fecha = date('Y-m-d', $ts);
+    if ($c && $ts >= time() && in_array($estado, ESTADOS_CITA_ACTIVOS, true)
+        && (empty($c['proxima_fecha']) || $c['proxima_fecha'] < date('Y-m-d') || $c['proxima_fecha'] >= $fecha)) {
+        q('UPDATE contactos SET proxima_accion = ?, proxima_fecha = ?, actualizado = ? WHERE id = ?',
+            ['Cita: ' . $motivo . ' (' . hora_bonita($ts) . ')', $fecha, $t, $contacto_id]);
+    }
+    return $id;
+}
+
+// Cambia el estado de una cita. Si se cancela, deja al contacto con la tarea de reagendar (regla de oro).
+function cambiar_estado_cita(int $id, string $estado): void
+{
+    if (!in_array($estado, ESTADOS_CITA, true)) return;
+    $ci = cita($id);
+    if (!$ci) return;
+    q('UPDATE citas SET estado = ?, actualizado = ? WHERE id = ?', [$estado, ahora(), $id]);
+    if ($estado === 'Cancelada') {
+        $c = contacto((int)$ci['contacto_id']);
+        if ($c && str_starts_with((string)$c['proxima_accion'], 'Cita: ') && $c['proxima_fecha'] === substr($ci['inicio'], 0, 10)) {
+            q('UPDATE contactos SET proxima_accion = ?, proxima_fecha = ?, actualizado = ? WHERE id = ?',
+                ['Reagendar la cita cancelada', date('Y-m-d'), ahora(), (int)$c['id']]);
+        }
+    }
+}
+
+function citas_futuras_de(int $contacto_id): array
+{
+    return q("SELECT * FROM citas WHERE contacto_id = ? AND estado IN ('Pendiente', 'Confirmada') AND inicio >= ? ORDER BY inicio",
+        [$contacto_id, date('Y-m-d H:i:s', time() - 3600)])->fetchAll();
+}
+
+// Lista de horarios libres en texto, para el agente: "- 2026-12-02 (martes 2 de diciembre): 09:00, 10:00"
+function huecos_para_agente(array $huecos, int $max = 150): string
+{
+    $lineas = [];
+    $n = 0;
+    foreach ($huecos as $fecha => $horas) {
+        if ($n >= $max) break;
+        $horas = array_slice($horas, 0, $max - $n);
+        $n += count($horas);
+        $lineas[] = '- ' . $fecha . ' (' . fecha_larga(strtotime($fecha)) . '): ' . implode(', ', $horas);
+    }
+    return $lineas ? implode("\n", $lineas) : '(no hay horarios libres en los próximos días)';
+}
+
+// Los próximos N horarios libres en texto amigable: "martes 2 de diciembre a las 9:00 am"
+function proximos_huecos_texto(array $huecos, int $n = 3): array
+{
+    $out = [];
+    foreach ($huecos as $fecha => $horas) {
+        foreach ($horas as $hh) {
+            $ts = strtotime("$fecha $hh");
+            $out[] = fecha_larga($ts) . ' a las ' . hora_bonita($ts);
+            if (count($out) >= $n) return $out;
+        }
+    }
+    return $out;
+}
+
+// Opciones <option> con los horarios libres agrupados por día (para formularios de agendar).
+function opciones_huecos(array $huecos, int $max_dias = 10): string
+{
+    $html = '';
+    foreach (array_slice($huecos, 0, $max_dias, true) as $fecha => $horas) {
+        $ts = strtotime($fecha);
+        $html .= '<optgroup label="' . h(ucfirst(fecha_larga($ts))) . '">';
+        foreach ($horas as $hh) {
+            $html .= '<option value="' . h("$fecha $hh") . '">' . h(ucfirst(DIAS_ES[(int)date('N', $ts)]) . ' ' . date('j', $ts) . ' · ' . hora_bonita(strtotime("$fecha $hh"))) . '</option>';
+        }
+        $html .= '</optgroup>';
+    }
+    return $html;
+}
+
 // ---------------------------------------------------------------- sesión, login y CSRF
 
 function iniciar_sesion(): void
@@ -1033,10 +1354,15 @@ function cabecera(string $titulo, string $activo = '', bool $menu = true): void
     header('Content-Type: text/html; charset=utf-8');
     header('X-Frame-Options: SAMEORIGIN');
     header('Referrer-Policy: same-origin');
-    $pendientes = 0;
-    if ($menu) $pendientes = (int)q('SELECT COUNT(*) FROM contactos WHERE necesita_humano = 1')->fetchColumn();
+    $pendientes = $citas_hoy = 0;
+    if ($menu) {
+        $pendientes = (int)q('SELECT COUNT(*) FROM contactos WHERE necesita_humano = 1')->fetchColumn();
+        $citas_hoy = (int)q("SELECT COUNT(*) FROM citas WHERE estado IN ('Pendiente', 'Confirmada') AND inicio >= ? AND inicio < ?",
+            [date('Y-m-d H:i:s'), date('Y-m-d 00:00:00', strtotime('tomorrow'))])->fetchColumn();
+    }
     $items = [
         'conversaciones' => ['index.php', 'Conversaciones'],
+        'citas' => ['citas.php', 'Citas'],
         'contactos' => ['contactos.php', 'Contactos'],
         'agente' => ['agente.php', 'Mi agente'],
         'ajustes' => ['ajustes.php', 'Ajustes'],
@@ -1045,7 +1371,7 @@ function cabecera(string $titulo, string $activo = '', bool $menu = true): void
         . '<meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<title>' . h($titulo) . ' · Super CRM Mifer</title>'
         . '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%92%AC%3C/text%3E%3C/svg%3E">'
-        . '<link rel="stylesheet" href="assets/estilo.css?v=1">'
+        . '<link rel="stylesheet" href="assets/estilo.css?v=2">'
         . '</head><body' . ($menu ? '' : ' class="pantalla-simple"') . '>';
     if ($menu) {
         echo '<header class="barra"><div class="barra-in">'
@@ -1053,7 +1379,8 @@ function cabecera(string $titulo, string $activo = '', bool $menu = true): void
             . '<nav class="menu">';
         foreach ($items as $k => [$url, $txt]) {
             echo '<a href="' . $url . '"' . ($k === $activo ? ' class="activo"' : '') . '>' . h($txt)
-                . ($k === 'conversaciones' && $pendientes ? ' <span class="contador">' . $pendientes . '</span>' : '') . '</a>';
+                . ($k === 'conversaciones' && $pendientes ? ' <span class="contador">' . $pendientes . '</span>' : '')
+                . ($k === 'citas' && $citas_hoy ? ' <span class="contador contador-azul" title="Citas que quedan hoy">' . $citas_hoy . '</span>' : '') . '</a>';
         }
         echo '<a href="salir.php" class="salir">Salir</a></nav></div></header>';
     }
